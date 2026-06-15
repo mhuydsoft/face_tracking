@@ -8,3 +8,4 @@ data/videos/*
 !data/gallery/.gitkeep
 models/
 insightface/
+data/gallery/
