@@ -106,8 +106,8 @@ class Settings:
 
     auto_enroll_unknown: bool = True
     auto_enroll_min_quality: float = 0.65
-    # auto_enroll_min_detection_score: float = 0.60
-    # auto_enroll_min_size_score: float = 0.05
+    auto_enroll_min_detection_score: float = 0.60
+    auto_enroll_min_size_score: float = 0.05
 
     track_iou_threshold: float = 0.3
     track_max_missed_frames: int = 20
@@ -181,8 +181,8 @@ def _settings_from_env(defaults: Settings) -> Settings:
         stable_match_count=_int("STABLE_MATCH_COUNT", defaults.stable_match_count),
         auto_enroll_unknown=_bool("AUTO_ENROLL_UNKNOWN", defaults.auto_enroll_unknown),
         auto_enroll_min_quality=_float("AUTO_ENROLL_MIN_QUALITY", defaults.auto_enroll_min_quality),
-        # auto_enroll_min_detection_score=_float("AUTO_ENROLL_MIN_DETECTION_SCORE", defaults.auto_enroll_min_detection_score),
-        # auto_enroll_min_size_score=_float("AUTO_ENROLL_MIN_SIZE_SCORE", defaults.auto_enroll_min_size_score),
+        auto_enroll_min_detection_score=_float("AUTO_ENROLL_MIN_DETECTION_SCORE", defaults.auto_enroll_min_detection_score),
+        auto_enroll_min_size_score=_float("AUTO_ENROLL_MIN_SIZE_SCORE", defaults.auto_enroll_min_size_score),
         track_iou_threshold=_float("TRACK_IOU_THRESHOLD", defaults.track_iou_threshold),
         track_max_missed_frames=_int("TRACK_MAX_MISSED_FRAMES", defaults.track_max_missed_frames),
         track_min_hits=_int("TRACK_MIN_HITS", defaults.track_min_hits),

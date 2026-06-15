@@ -508,8 +508,11 @@ def identities_view(settings) -> None:
     qdrant = QdrantStore(settings)
 
     filter_label = st.selectbox("Identity type", ["ALL", "KNOWN", "UNKNOWN", "MERGED", "VIP", "BLACKLIST"], index=0)
+    active_only = st.checkbox("Active only", value=True)
     person_type = None if filter_label == "ALL" else filter_label
     persons = repo.list_identity_summaries(person_type=person_type, limit=500)
+    if active_only:
+        persons = [person for person in persons if person.get("status") in {None, "ACTIVE", "MERGED"}]
     if not persons:
         st.info("No identities found.")
         return
@@ -588,8 +591,7 @@ def _identity_images(captures: list[dict], events: list[dict], vectors: list[dic
             f"q={float(capture.get('quality_score') or 0.0):.2f} "
             f"frame={capture.get('frame_index')}"
         )
-        add(capture.get("aligned_path"), caption)
-        add(capture.get("crop_path"), caption)
+        add(capture.get("aligned_path") or capture.get("crop_path"), caption)
 
     for event in events:
         caption = f"{event.get('event_type')} sim={event.get('similarity') or '-'}"

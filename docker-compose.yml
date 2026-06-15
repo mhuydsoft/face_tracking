@@ -36,7 +36,6 @@ services:
     volumes:
       - ./app:/app/app:ro
       - ./insightface:/app/insightface:ro
-      - ./models:/app/models:ro
       - ./data:/app/data
       - ./outputs:/app/outputs
     depends_on:
@@ -60,7 +59,6 @@ services:
     volumes:
       - ./app:/app/app:ro
       - ./insightface:/app/insightface:ro
-      - ./models:/app/models:ro
       - ./data:/app/data
       - ./outputs:/app/outputs
     depends_on:

@@ -286,7 +286,7 @@ class FacePipeline:
         if accepted is not None:
             self._assign_match(track, accepted, track_embedding)
             return
-        if self.settings.auto_enroll_unknown and track.mean_quality >= self.settings.auto_enroll_min_quality:
+        if self._can_auto_enroll_unknown(track):
             self._auto_enroll_unknown(track, track_embedding)
 
     def _accepted_match(
@@ -430,6 +430,34 @@ class FacePipeline:
             self._add_ms("db_ms", db_start)
         track.metadata["unknown_created"] = True
         LOGGER.info("Auto-enrolled unknown %s from %s", code, track.code)
+
+    def _can_auto_enroll_unknown(self, track: Track) -> bool:
+        if not self.settings.auto_enroll_unknown:
+            return False
+        if track.mean_quality < self.settings.auto_enroll_min_quality:
+            return False
+        if not track.best_captures:
+            return False
+        best = track.best_captures[0]
+        detection_score = float(best.quality.get("detection_score", best.det_score) or 0.0)
+        size_score = float(best.quality.get("size_score", 0.0) or 0.0)
+        if detection_score < self.settings.auto_enroll_min_detection_score:
+            LOGGER.info(
+                "Skip auto-enroll for %s: detection_score %.3f < %.3f",
+                track.code,
+                detection_score,
+                self.settings.auto_enroll_min_detection_score,
+            )
+            return False
+        if size_score < self.settings.auto_enroll_min_size_score:
+            LOGGER.info(
+                "Skip auto-enroll for %s: size_score %.3f < %.3f",
+                track.code,
+                size_score,
+                self.settings.auto_enroll_min_size_score,
+            )
+            return False
+        return True
 
     def _upsert_track_embedding(
         self,
