@@ -1,0 +1,17 @@
+numpy
+opencv-python
+insightface
+onnxruntime
+qdrant-client
+sqlalchemy
+psycopg2-binary
+fastapi
+uvicorn[standard]
+streamlit
+pydantic
+python-dotenv
+python-multipart
+scipy
+tqdm
+Pillow
+pytest

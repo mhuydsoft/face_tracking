@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.env
+outputs/**/*.jpg
+outputs/**/*.png
+outputs/**/*.mp4
+outputs/logs/*.log
+data/videos/*
+!data/videos/.gitkeep
+data/gallery/*
+!data/gallery/.gitkeep

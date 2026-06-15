@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    body {
+      margin: 0;
+      background: transparent;
+      color: #111827;
+    }
+
+    .toolbar {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      margin: 0 0 8px;
+      flex-wrap: wrap;
+    }
+
+    button {
+      border: 1px solid #d1d5db;
+      background: #ffffff;
+      border-radius: 6px;
+      color: #111827;
+      cursor: pointer;
+      font: inherit;
+      height: 34px;
+      padding: 0 12px;
+    }
+
+    button:hover {
+      background: #f3f4f6;
+    }
+
+    .hint {
+      color: #4b5563;
+      font-size: 13px;
+      line-height: 1.35;
+    }
+
+    .stage {
+      position: relative;
+      width: fit-content;
+      max-width: 100%;
+      border: 1px solid #d1d5db;
+      border-radius: 6px;
+      overflow: hidden;
+      background: #111827;
+    }
+
+    canvas {
+      display: block;
+      max-width: 100%;
+      touch-action: none;
+      cursor: crosshair;
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <button id="undo" type="button">Undo point</button>
+    <button id="clear" type="button">Clear polygon</button>
+    <span class="hint">Click to add points. Drag a point to move it.</span>
+  </div>
+  <div class="stage">
+    <canvas id="canvas"></canvas>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d");
+    const undoButton = document.getElementById("undo");
+    const clearButton = document.getElementById("clear");
+    const image = new Image();
+
+    let args = {};
+    let polygon = [];
+    let scale = 1;
+    let draggingIndex = -1;
+
+    function send(type, payload) {
+      window.parent.postMessage(
+        Object.assign({ isStreamlitMessage: true, type }, payload || {}),
+        "*"
+      );
+    }
+
+    function setFrameHeight() {
+      send("streamlit:setFrameHeight", {
+        height: document.documentElement.scrollHeight,
+      });
+    }
+
+    function setValue() {
+      send("streamlit:setComponentValue", {
+        value: {
+          polygon: polygon.map((point) => [
+            Math.round(point[0]),
+            Math.round(point[1]),
+          ]),
+        },
+      });
+    }
+
+    function componentReady() {
+      send("streamlit:componentReady", { apiVersion: 1 });
+    }
+
+    function resizeCanvas() {
+      const imageWidth = Number(args.image_width || image.naturalWidth || 0);
+      const imageHeight = Number(args.image_height || image.naturalHeight || 0);
+      const displayWidth = Math.min(
+        Number(args.display_width || imageWidth || 900),
+        imageWidth || Number(args.display_width || 900)
+      );
+
+      scale = imageWidth > 0 ? displayWidth / imageWidth : 1;
+      canvas.width = Math.max(1, Math.round(imageWidth * scale));
+      canvas.height = Math.max(1, Math.round(imageHeight * scale));
+      canvas.style.width = `${canvas.width}px`;
+      canvas.style.height = `${canvas.height}px`;
+      setFrameHeight();
+    }
+
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (image.complete && image.naturalWidth > 0) {
+        ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+      }
+
+      if (polygon.length > 0) {
+        ctx.beginPath();
+        polygon.forEach((point, index) => {
+          const x = point[0] * scale;
+          const y = point[1] * scale;
+          if (index === 0) {
+            ctx.moveTo(x, y);
+          } else {
+            ctx.lineTo(x, y);
+          }
+        });
+        if (polygon.length >= 3) {
+          ctx.closePath();
+          ctx.fillStyle = "rgba(34, 197, 94, 0.18)";
+          ctx.fill();
+        }
+        ctx.strokeStyle = "#22c55e";
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      }
+
+      polygon.forEach((point, index) => {
+        const x = point[0] * scale;
+        const y = point[1] * scale;
+        ctx.beginPath();
+        ctx.arc(x, y, 7, 0, Math.PI * 2);
+        ctx.fillStyle = index === draggingIndex ? "#f97316" : "#ffffff";
+        ctx.fill();
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = "#16a34a";
+        ctx.stroke();
+      });
+    }
+
+    function canvasPoint(event) {
+      const rect = canvas.getBoundingClientRect();
+      const clientX = event.touches ? event.touches[0].clientX : event.clientX;
+      const clientY = event.touches ? event.touches[0].clientY : event.clientY;
+      return [
+        Math.max(0, Math.min((clientX - rect.left) / scale, Number(args.image_width || canvas.width))),
+        Math.max(0, Math.min((clientY - rect.top) / scale, Number(args.image_height || canvas.height))),
+      ];
+    }
+
+    function nearestPointIndex(point) {
+      let bestIndex = -1;
+      let bestDistance = 14 / Math.max(scale, 0.01);
+      polygon.forEach((candidate, index) => {
+        const dx = candidate[0] - point[0];
+        const dy = candidate[1] - point[1];
+        const distance = Math.sqrt(dx * dx + dy * dy);
+        if (distance <= bestDistance) {
+          bestDistance = distance;
+          bestIndex = index;
+        }
+      });
+      return bestIndex;
+    }
+
+    function onPointerDown(event) {
+      event.preventDefault();
+      const point = canvasPoint(event);
+      draggingIndex = nearestPointIndex(point);
+      if (draggingIndex < 0) {
+        polygon.push(point);
+        draggingIndex = polygon.length - 1;
+        setValue();
+      }
+      draw();
+    }
+
+    function onPointerMove(event) {
+      if (draggingIndex < 0) {
+        return;
+      }
+      event.preventDefault();
+      polygon[draggingIndex] = canvasPoint(event);
+      setValue();
+      draw();
+    }
+
+    function onPointerUp(event) {
+      if (draggingIndex >= 0) {
+        event.preventDefault();
+        draggingIndex = -1;
+        setValue();
+        draw();
+      }
+    }
+
+    function onRender(event) {
+      if (!event.data || event.data.type !== "streamlit:render") {
+        return;
+      }
+      args = event.data.args || {};
+      polygon = Array.isArray(args.polygon)
+        ? args.polygon.map((point) => [Number(point[0]), Number(point[1])])
+        : [];
+      image.onload = () => {
+        resizeCanvas();
+        draw();
+      };
+      image.src = args.image_data || "";
+      if (image.complete && image.naturalWidth > 0) {
+        resizeCanvas();
+        draw();
+      }
+      setFrameHeight();
+    }
+
+    undoButton.addEventListener("click", () => {
+      polygon.pop();
+      setValue();
+      draw();
+    });
+
+    clearButton.addEventListener("click", () => {
+      polygon = [];
+      setValue();
+      draw();
+    });
+
+    canvas.addEventListener("mousedown", onPointerDown);
+    canvas.addEventListener("mousemove", onPointerMove);
+    window.addEventListener("mouseup", onPointerUp);
+    canvas.addEventListener("touchstart", onPointerDown, { passive: false });
+    canvas.addEventListener("touchmove", onPointerMove, { passive: false });
+    window.addEventListener("touchend", onPointerUp, { passive: false });
+    window.addEventListener("message", onRender);
+    window.addEventListener("resize", () => {
+      resizeCanvas();
+      draw();
+    });
+
+    componentReady();
+    setFrameHeight();
+  </script>
+</body>
+</html>
