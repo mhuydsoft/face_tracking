@@ -20,6 +20,7 @@ from app.models.face_quality import FaceQualityScorer
 from app.models.face_recognizer import FaceRecognizer, OnnxFaceRecognizer
 from app.models.insightface_backend import InsightFaceBackend
 from app.pipeline.face_pipeline import FacePipeline
+from app.pipeline.realtime_session import StreamlitRealtimeSession
 from app.storage.qdrant_store import QdrantStore
 from app.storage.repository import Repository
 from app.utils.alignment import norm_crop
@@ -112,57 +113,123 @@ def realtime_view(settings, camera_id: str, camera_name: str) -> None:
     source_text = st.text_input("Source", value="0")
     duration = st.slider("Duration seconds", min_value=5, max_value=120, value=30, step=5)
     process_every = st.slider("Process every N frames", min_value=1, max_value=10, value=1)
-    start = st.button("Start realtime preview", type="primary")
+    display_fps = st.slider("Display FPS", min_value=5, max_value=30, value=15, step=1)
+    col_start, col_stop = st.columns(2)
+    start = col_start.button("Start realtime preview", type="primary")
+    stop = col_stop.button("Stop realtime preview")
 
     frame_slot = st.empty()
     metric_cols = st.columns(6)
     detail_slot = st.empty()
+    status_slot = st.empty()
+
+    session_key = "realtime_session"
+    config_key = "realtime_session_config"
+    config = _realtime_config(settings, source_text, camera_id, camera_name, process_every)
+    existing_session = st.session_state.get(session_key)
+
+    if stop and existing_session is not None:
+        existing_session.stop()
+        st.session_state.pop(session_key, None)
+        st.session_state.pop(config_key, None)
+        st.info("Realtime preview stopped.")
+        return
 
     if not start:
         return
 
-    source = _parse_source(source_text)
-    cap = cv2.VideoCapture(source)
-    if not cap.isOpened():
-        st.error(f"Cannot open source: {source_text}")
-        return
+    if existing_session is not None and st.session_state.get(config_key) != config:
+        existing_session.stop()
+        existing_session = None
 
-    pipeline = FacePipeline(
-        settings=settings,
-        camera_id=camera_id,
-        camera_name=camera_name,
-        site_name="Streamlit Demo",
-        source_type="REALTIME",
-        source_name=str(source_text),
+    if existing_session is None or not existing_session.is_running():
+        existing_session = StreamlitRealtimeSession(
+            settings=settings,
+            source=_parse_source(source_text),
+            camera_id=camera_id,
+            camera_name=camera_name,
+            site_name="Streamlit Demo",
+            process_every=process_every,
+        )
+        existing_session.start()
+        st.session_state[session_key] = existing_session
+        st.session_state[config_key] = config
+
+    _render_realtime_preview(
+        session=existing_session,
+        duration=duration,
+        display_fps=display_fps,
+        frame_slot=frame_slot,
+        metric_cols=metric_cols,
+        detail_slot=detail_slot,
+        status_slot=status_slot,
     )
+
+
+def _render_realtime_preview(
+    session: StreamlitRealtimeSession,
+    duration: int,
+    display_fps: int,
+    frame_slot,
+    metric_cols,
+    detail_slot,
+    status_slot,
+) -> None:
     started = time.monotonic()
-    frame_index = 0
-    processed = 0
+    delay = 1.0 / max(float(display_fps), 1.0)
+    last_snapshot = None
 
     try:
         while time.monotonic() - started < duration:
-            ok, frame = cap.read()
-            if not ok:
-                st.warning("Camera/RTSP stream ended or disconnected.")
-                break
-
-            if frame_index % process_every == 0:
-                result = pipeline.process_frame(frame, frame_index)
-                annotated = result.annotated_frame
-                processed += 1
-                render_metrics(metric_cols, result.metrics)
-                detail_slot.caption(format_rejects(result.metrics))
+            snapshot = session.read_snapshot()
+            last_snapshot = snapshot
+            if snapshot.frame is not None:
+                rgb = cv2.cvtColor(snapshot.frame, cv2.COLOR_BGR2RGB)
+                frame_slot.image(rgb, channels="RGB", use_container_width=True)
+            if snapshot.metrics:
+                render_metrics(metric_cols, snapshot.metrics)
+            if snapshot.detail:
+                detail_slot.caption(snapshot.detail)
+            if snapshot.last_error:
+                status_slot.warning(snapshot.last_error)
             else:
-                annotated = pipeline.annotate_frame(frame)
-
-            rgb = cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB)
-            frame_slot.image(rgb, channels="RGB", use_container_width=True)
-            frame_index += 1
+                status_slot.caption(
+                    f"source_open={snapshot.source_opened} | frame={snapshot.frame_index} | "
+                    f"displayed={snapshot.displayed_frames} | processed={snapshot.processed_frames} | "
+                    f"dropped={snapshot.dropped_frames}"
+                )
+            if not snapshot.running and snapshot.last_error:
+                break
+            time.sleep(delay)
     finally:
-        pipeline.close(video_path=None)
-        cap.release()
+        session.stop()
+        st.session_state.pop("realtime_session", None)
+        st.session_state.pop("realtime_session_config", None)
 
-    st.success(f"Stopped. Frames read: {frame_index}, processed: {processed}")
+    if last_snapshot is None:
+        st.warning("No frame received from source.")
+        return
+    st.success(
+        "Stopped. "
+        f"Last frame: {last_snapshot.frame_index}, "
+        f"processed: {last_snapshot.processed_frames}, "
+        f"displayed: {last_snapshot.displayed_frames}, "
+        f"dropped: {last_snapshot.dropped_frames}"
+    )
+
+
+def _realtime_config(settings, source_text: str, camera_id: str, camera_name: str, process_every: int) -> tuple:
+    return (
+        source_text,
+        camera_id,
+        camera_name,
+        settings.use_gpu,
+        settings.det_size,
+        settings.process_fps,
+        settings.recognition_interval_frames,
+        settings.max_faces_per_frame,
+        process_every,
+    )
 
 
 def process_video_live(

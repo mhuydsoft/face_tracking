@@ -100,14 +100,17 @@ class Settings:
     min_good_crops_to_recognize: int = 3
 
     known_match_threshold: float = 0.55
-    unknown_match_threshold: float = 0.60
+    unknown_match_threshold: float = 0.55
     top1_top2_margin: float = 0.08
     stable_match_count: int = 3
+    unknown_stable_match_count: int = 2
 
     auto_enroll_unknown: bool = True
     auto_enroll_min_quality: float = 0.65
     auto_enroll_min_detection_score: float = 0.60
-    auto_enroll_min_size_score: float = 0.05
+    auto_enroll_min_size_score: float = 0.0
+    unknown_extra_capture_vectors: int = 2
+    unknown_vector_max_count: int = 12
 
     track_iou_threshold: float = 0.3
     track_max_missed_frames: int = 20
@@ -179,10 +182,13 @@ def _settings_from_env(defaults: Settings) -> Settings:
         unknown_match_threshold=_float("UNKNOWN_MATCH_THRESHOLD", defaults.unknown_match_threshold),
         top1_top2_margin=_float("TOP1_TOP2_MARGIN", defaults.top1_top2_margin),
         stable_match_count=_int("STABLE_MATCH_COUNT", defaults.stable_match_count),
+        unknown_stable_match_count=_int("UNKNOWN_STABLE_MATCH_COUNT", defaults.unknown_stable_match_count),
         auto_enroll_unknown=_bool("AUTO_ENROLL_UNKNOWN", defaults.auto_enroll_unknown),
         auto_enroll_min_quality=_float("AUTO_ENROLL_MIN_QUALITY", defaults.auto_enroll_min_quality),
         auto_enroll_min_detection_score=_float("AUTO_ENROLL_MIN_DETECTION_SCORE", defaults.auto_enroll_min_detection_score),
         auto_enroll_min_size_score=_float("AUTO_ENROLL_MIN_SIZE_SCORE", defaults.auto_enroll_min_size_score),
+        unknown_extra_capture_vectors=_int("UNKNOWN_EXTRA_CAPTURE_VECTORS", defaults.unknown_extra_capture_vectors),
+        unknown_vector_max_count=_int("UNKNOWN_VECTOR_MAX_COUNT", defaults.unknown_vector_max_count),
         track_iou_threshold=_float("TRACK_IOU_THRESHOLD", defaults.track_iou_threshold),
         track_max_missed_frames=_int("TRACK_MAX_MISSED_FRAMES", defaults.track_max_missed_frames),
         track_min_hits=_int("TRACK_MIN_HITS", defaults.track_min_hits),

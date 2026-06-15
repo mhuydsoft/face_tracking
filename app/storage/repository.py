@@ -370,6 +370,51 @@ class Repository:
             session.flush()
             return self._person_dict(person)
 
+    def merge_person_into(self, source_person_id: str, target_person_id: str, merged_name: str | None = None) -> dict[str, int]:
+        if not self.available or source_person_id == target_person_id:
+            return {"captures": 0, "tracks": 0, "events": 0}
+        from app.storage.models import FaceCapture, FaceEvent, Person, Track
+
+        with self.db.session() as session:
+            source = session.get(Person, source_person_id)
+            target = session.get(Person, target_person_id)
+            if source is None or target is None:
+                return {"captures": 0, "tracks": 0, "events": 0}
+
+            captures = (
+                session.query(FaceCapture)
+                .filter(FaceCapture.person_id == source_person_id)
+                .update({"person_id": target_person_id}, synchronize_session=False)
+            )
+            tracks = (
+                session.query(Track)
+                .filter(Track.final_person_id == source_person_id)
+                .update(
+                    {
+                        "final_person_id": target_person_id,
+                        "final_label": target.name or target.display_code,
+                    },
+                    synchronize_session=False,
+                )
+            )
+            events = (
+                session.query(FaceEvent)
+                .filter(FaceEvent.person_id == source_person_id)
+                .update(
+                    {
+                        "person_id": target_person_id,
+                        "label": target.name or target.display_code,
+                    },
+                    synchronize_session=False,
+                )
+            )
+            source.name = merged_name or f"Merged into {target.name or target.display_code}"
+            source.person_type = "MERGED"
+            source.group_type = target.group_type or source.group_type
+            source.status = "MERGED"
+            session.flush()
+            return {"captures": int(captures), "tracks": int(tracks), "events": int(events)}
+
     def list_events(
         self,
         camera_code_or_id: str | None = None,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import replace
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -284,9 +285,14 @@ class FacePipeline:
         self._add_ms("qdrant_ms", qdrant_start)
         accepted = self._accepted_match(track, results, final=final)
         if accepted is not None:
+            self._auto_merge_related_unknowns(accepted, results)
             self._assign_match(track, accepted, track_embedding)
             return
         if self._can_auto_enroll_unknown(track):
+            fallback = self._auto_merge_candidate(results)
+            if fallback is not None:
+                self._assign_match(track, fallback, track_embedding)
+                return
             self._auto_enroll_unknown(track, track_embedding)
 
     def _accepted_match(
@@ -299,11 +305,17 @@ class FacePipeline:
             return None
         top1 = results[0]
         top_known = next((item for item in results if item.person_type not in {None, "UNKNOWN"}), None)
+        top_unknown, unknown_support_count = self._best_unknown_candidate(results)
+        unknown_support_bonus = min(0.03, 0.01 * max(0, unknown_support_count - 1))
         candidate = top1
         if top_known is not None and top_known.similarity >= self.settings.known_match_threshold:
             candidate = top_known
+        elif top_unknown is not None:
+            candidate = top_unknown
         is_known_identity = candidate.person_type not in {None, "UNKNOWN"}
         threshold = self.settings.known_match_threshold if is_known_identity else self.settings.unknown_match_threshold
+        if not is_known_identity and unknown_support_count >= 2:
+            threshold = max(0.0, threshold - 0.02)
         if candidate.similarity < threshold:
             return None
         top2 = next(
@@ -315,15 +327,98 @@ class FacePipeline:
             ),
             None,
         )
-        if top2 is not None and (candidate.similarity - top2.similarity) < self.settings.top1_top2_margin:
+        margin = self.settings.top1_top2_margin
+        if not is_known_identity and unknown_support_count >= 2:
+            margin = max(0.0, margin - 0.02)
+        candidate_margin_score = candidate.similarity if is_known_identity else candidate.similarity + unknown_support_bonus
+        if top2 is not None and (candidate_margin_score - top2.similarity) < margin:
             return None
         candidate_id = candidate.person_id or candidate.embedding_id
         if final or is_known_identity:
             return candidate
-        count = track.update_candidate_history(candidate_id, self.settings.stable_match_count)
-        if count >= self.settings.stable_match_count:
+        stable_count = self.settings.unknown_stable_match_count
+        count = track.update_candidate_history(candidate_id, stable_count)
+        if count >= stable_count:
             return candidate
         return None
+
+    def _best_unknown_candidate(self, results: list[VectorSearchResult]) -> tuple[VectorSearchResult | None, int]:
+        grouped: dict[str, list[VectorSearchResult]] = {}
+        for item in results:
+            if item.person_type not in {None, "UNKNOWN"}:
+                continue
+            person_id = item.person_id
+            if not person_id:
+                continue
+            grouped.setdefault(person_id, []).append(item)
+        best_result: VectorSearchResult | None = None
+        best_support_count = 0
+        best_score = (-1.0, -1, -1.0)
+        for items in grouped.values():
+            items.sort(key=lambda entry: entry.similarity, reverse=True)
+            best = items[0]
+            support_count = len(items)
+            avg_similarity = float(sum(entry.similarity for entry in items) / support_count)
+            score = (best.similarity + min(0.03, 0.01 * max(0, support_count - 1)), support_count, avg_similarity)
+            if score <= best_score:
+                continue
+            best_score = score
+            best_support_count = support_count
+            best_result = replace(best, payload={**best.payload, "support_count": support_count, "support_avg_similarity": avg_similarity})
+        return best_result, best_support_count
+
+    def _auto_merge_candidate(self, results: list[VectorSearchResult]) -> VectorSearchResult | None:
+        candidate, support_count = self._best_unknown_candidate(results)
+        if candidate is None:
+            return None
+        threshold = max(self.settings.unknown_match_threshold + 0.05, 0.50)
+        if support_count >= 2:
+            threshold = max(self.settings.unknown_match_threshold, threshold - 0.03)
+        if candidate.similarity < threshold:
+            return None
+        return candidate
+
+    def _auto_merge_related_unknowns(self, target: VectorSearchResult, results: list[VectorSearchResult]) -> None:
+        if target.person_type != "UNKNOWN" or not target.person_id:
+            return
+        if not self.repository.available:
+            return
+        target_id = target.person_id
+        threshold = max(self.settings.unknown_match_threshold + 0.08, 0.53)
+        grouped: dict[str, list[VectorSearchResult]] = {}
+        for item in results:
+            if item.person_type != "UNKNOWN" or not item.person_id or item.person_id == target_id:
+                continue
+            if item.similarity < threshold:
+                continue
+            grouped.setdefault(item.person_id, []).append(item)
+
+        for source_id, items in grouped.items():
+            support_count = len(items)
+            best_similarity = max(item.similarity for item in items)
+            if support_count < 2 and best_similarity < threshold + 0.04:
+                continue
+            target_payload = {
+                "person_id": target_id,
+                "person_code": target.person_code,
+                "person_name": target.person_name,
+                "person_type": target.person_type,
+                "source": "AUTO_MERGED_UNKNOWN",
+            }
+            self.qdrant.update_person_payload(source_id, target_payload)
+            counts = self.repository.merge_person_into(
+                source_id,
+                target_id,
+                merged_name=f"Auto-merged into {target.person_code or target_id}",
+            )
+            LOGGER.info(
+                "Auto-merged unknown %s into %s support=%d best_similarity=%.3f counts=%s",
+                source_id,
+                target_id,
+                support_count,
+                best_similarity,
+                counts,
+            )
 
     def _assign_match(self, track: Track, result: VectorSearchResult, track_embedding: np.ndarray) -> None:
         result = self._resolve_match_person(result)
@@ -349,6 +444,8 @@ class FacePipeline:
                 self._add_ms("db_ms", db_start)
             track.metadata["match_event_sent"] = True
         self._upsert_track_embedding(track, track_embedding, source="CCTV_CROP", person_payload=result.payload)
+        if result.person_type == "UNKNOWN":
+            self._upsert_unknown_capture_embeddings(track, result.payload, source="UNKNOWN_MATCH_CAPTURE")
         LOGGER.info("Matched %s to %s similarity=%.3f", track.code, label, result.similarity)
 
     def _resolve_match_person(self, result: VectorSearchResult) -> VectorSearchResult:
@@ -429,6 +526,7 @@ class FacePipeline:
         finally:
             self._add_ms("db_ms", db_start)
         track.metadata["unknown_created"] = True
+        self._upsert_unknown_capture_embeddings(track, payload, source="AUTO_ENROLL_CAPTURE")
         LOGGER.info("Auto-enrolled unknown %s from %s", code, track.code)
 
     def _can_auto_enroll_unknown(self, track: Track) -> bool:
@@ -449,7 +547,7 @@ class FacePipeline:
                 self.settings.auto_enroll_min_detection_score,
             )
             return False
-        if size_score < self.settings.auto_enroll_min_size_score:
+        if self.settings.auto_enroll_min_size_score > 0.0 and size_score < self.settings.auto_enroll_min_size_score:
             LOGGER.info(
                 "Skip auto-enroll for %s: size_score %.3f < %.3f",
                 track.code,
@@ -486,6 +584,51 @@ class FacePipeline:
         self.qdrant.upsert_embedding(track_embedding, payload=payload)
         self._add_ms("qdrant_ms", qdrant_start)
         track.metadata["mean_embedding_upserted"] = True
+
+    def _upsert_unknown_capture_embeddings(
+        self,
+        track: Track,
+        person_payload: dict[str, object],
+        source: str,
+    ) -> None:
+        person_id = person_payload.get("person_id")
+        if not person_id or person_payload.get("person_type") != "UNKNOWN":
+            return
+        metadata_key = f"unknown_support_upserted:{person_id}"
+        if track.metadata.get(metadata_key):
+            return
+        existing = self.qdrant.list_person_vectors(str(person_id), limit=self.settings.unknown_vector_max_count + 1)
+        remaining = max(self.settings.unknown_vector_max_count - len(existing), 0)
+        if remaining <= 0:
+            track.metadata[metadata_key] = True
+            return
+        captures = [
+            capture
+            for capture in track.best_captures
+            if capture.embedding is not None and capture.quality.get("quality_score", 0.0) >= self.settings.min_quality_score
+        ]
+        if not captures:
+            return
+        limit = min(self.settings.unknown_extra_capture_vectors, remaining)
+        qdrant_start = time.perf_counter()
+        for capture in captures[:limit]:
+            self.qdrant.upsert_embedding(
+                capture.embedding,
+                payload={
+                    "person_id": person_id,
+                    "person_code": person_payload.get("person_code"),
+                    "person_name": person_payload.get("person_name"),
+                    "person_type": person_payload.get("person_type"),
+                    "capture_id": capture.capture_id,
+                    "track_id": track.db_id,
+                    "camera_id": self.camera_code,
+                    "quality_score": capture.quality.get("quality_score"),
+                    "source": source,
+                    "created_at": utc_iso(),
+                },
+            )
+        self._add_ms("qdrant_ms", qdrant_start)
+        track.metadata[metadata_key] = True
 
     def _filter_detections(self, frame: np.ndarray, detections: list[FaceDetection]) -> tuple[list[FaceDetection], list[FaceDetection]]:
         accepted: list[FaceDetection] = []
